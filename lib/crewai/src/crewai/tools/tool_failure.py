@@ -110,6 +110,63 @@ class ToolFailure(BaseModel):
             return f"{self.message} (code: {self.code})"
         return self.message
 
+class ToolAttemptOutcome(str, Enum):
+      """What one tool attempt did to the world, as reported by the attempt.
+
+          ToolUsage retries an invocation only when the previous attempt is known
+              not to have taken effect. Any other outcome stops the retry: re-invoking
+                  an attempt that may already have written is how one timeout becomes two
+                      writes (#9799).
+                          """
+
+    TOOK_EFFECT = "took_effect"
+    """The tool's effect happened; the call failed afterwards (lost response)."""
+
+    DID_NOT_TAKE_EFFECT = "did_not_take_effect"
+    """The tool is certain nothing happened (e.g. it raised before writing)."""
+
+    CANNOT_SAY = "cannot_say"
+    """The tool cannot tell whether its effect happened."""
+
+
+class ToolAttemptOutcomeError(Exception):
+      """An exception that also reports what the failed attempt did.
+
+          Raise this when a tool fails at a point where its effect may or may not
+              have happened, so the framework can decide whether retrying is safe
+                  instead of guessing. ``cause`` keeps the underlying error.
+                      """
+
+    def __init__(
+              self,
+              message: str,
+              *,
+              outcome: ToolAttemptOutcome,
+              cause: BaseException | None = None,
+    ) -> None:
+              self.outcome = outcome
+              self.cause = cause
+              super().__init__(message)
+
+
+def outcome_from_exception(error: BaseException) -> ToolAttemptOutcome | None:
+      """The outcome a failed attempt reported, if it reported one.
+
+          Reads :attr:`ToolAttemptOutcomeError.outcome`, or a ``tool_outcome``
+              attribute holding a :class:`ToolAttemptOutcome` (or its string value).
+                  ``None`` means the attempt did not report -- its outcome is unknown.
+                      """
+      if isinstance(error, ToolAttemptOutcomeError):
+                return error.outcome
+            raw = getattr(error, "tool_outcome", None)
+    if isinstance(raw, ToolAttemptOutcome):
+              return raw
+          if isinstance(raw, str):
+                    try:
+                                  return ToolAttemptOutcome(raw)
+except ValueError:
+            return None
+    return None
 
 class ToolFailureRecord(BaseModel):
     """A :class:`ToolFailure` plus the context of the call that produced it.

@@ -15,6 +15,8 @@ from crewai.events.types.tool_usage_events import (
 from crewai.llm import LLM
 from crewai.tools import BaseTool
 from crewai.tools.tool_failure import (
+    ToolAttemptOutcome,
+    ToolAttemptOutcomeError,
     ToolExecutionFailedError,
     ToolFailure,
     ToolFailurePolicy,
@@ -22,6 +24,7 @@ from crewai.tools.tool_failure import (
     ToolFailureRecord,
     detect_tool_failure,
     failure_from_exception,
+    outcome_from_exception,
     resolve_tool_failure_policy,
 )
 
@@ -159,7 +162,67 @@ class TestToolFailureModel:
         assert failure.code == "ValueError"
         assert "bad input" in failure.message
 
-    def test_record_summary_mentions_tool_and_task(self) -> None:
+    
+    @pytest.mark.parametrize(
+              ("error", "expected"),
+              [
+                            (
+                                              ToolAttemptOutcomeError(
+                                                                    "wrote, then lost", outcome=ToolAttemptOutcome.TOOK_EFFECT
+                                              ),
+                                              ToolAttemptOutcome.TOOK_EFFECT,
+                            ),
+                            (
+                                              ToolAttemptOutcomeError(
+                                                                    "failed validation",
+                                                                    outcome=ToolAttemptOutcome.DID_NOT_TAKE_EFFECT,
+                                              ),
+                                              ToolAttemptOutcome.DID_NOT_TAKE_EFFECT,
+                            ),
+                            (
+                                              ToolAttemptOutcomeError(
+                                                                    "unknown", outcome=ToolAttemptOutcome.CANNOT_SAY
+                                              ),
+                                              ToolAttemptOutcome.CANNOT_SAY,
+                            ),
+              ],
+    )
+    def test_outcome_from_exception_reports_what_the_tool_said(
+              self, error: Exception, expected: ToolAttemptOutcome
+    ) -> None:
+              assert outcome_from_exception(error) is expected
+
+    def test_outcome_from_exception_reads_tool_outcome_attribute(self) -> None:
+              # Any exception can report an outcome without subclassing, by
+              # carrying a ``tool_outcome`` attribute (#9799).
+              error = RuntimeError("boom")
+              error.tool_outcome = "took_effect" # type: ignore[attr-defined]
+
+        assert outcome_from_exception(error) is ToolAttemptOutcome.TOOK_EFFECT
+
+        error.tool_outcome = "not-an-outcome" # type: ignore[attr-defined]
+
+        assert outcome_from_exception(error) is None
+
+    @pytest.mark.parametrize(
+              "error",
+              [
+                            RuntimeError("boom"),
+                            TimeoutError("timeout"),
+                            ValueError("bad"),
+                            ConnectionError("refused"),
+              ],
+    )
+    def test_outcome_from_exception_is_none_for_plain_errors(
+              self, error: Exception
+    ) -> None:
+              # A plain exception reports nothing about the attempt: the outcome is
+              # unknown, not "did not take effect" (#9799). A bare connection
+              # failure is ambiguous too -- the request may or may not have reached
+              # the service -- so it does not prove "did not take effect" either.
+              assert outcome_from_exception(error) is None
+      
+      def test_record_summary_mentions_tool_and_task(self) -> None:
         record = ToolFailureRecord(
             tool_name="slackbot_send_message",
             failure=ToolFailure(message="nope", code="channel_not_found"),
